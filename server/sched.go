@@ -911,6 +911,31 @@ func (s *Scheduler) unloadAllRunners() {
 	}
 }
 
+// expireAllRunners expires all currently loaded models, causing them to unload
+// when their active requests complete (or immediately if idle).
+func (s *Scheduler) expireAllRunners() {
+	s.loadedMu.Lock()
+	runners := make([]*runnerRef, 0, len(s.loaded))
+	for _, r := range s.loaded {
+		runners = append(runners, r)
+	}
+	s.loadedMu.Unlock()
+
+	for _, runner := range runners {
+		runner.refMu.Lock()
+		runner.expiresAt = time.Now()
+		if runner.expireTimer != nil {
+			runner.expireTimer.Stop()
+			runner.expireTimer = nil
+		}
+		runner.sessionDuration = 0
+		if runner.refCount <= 0 {
+			s.expiredCh <- runner
+		}
+		runner.refMu.Unlock()
+	}
+}
+
 func (s *Scheduler) expireRunner(model *Model) {
 	modelKey := schedulerModelKey(model)
 	s.loadedMu.Lock()

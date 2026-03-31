@@ -102,6 +102,7 @@ type Server struct {
 	sched         *Scheduler
 	defaultNumCtx int
 	requestLogger *inferenceRequestLogger
+	lastActivity  atomic.Int64 // unix nanoseconds of last request arrival
 }
 
 func init() {
@@ -1635,6 +1636,13 @@ func allowedHostsMiddleware(addr net.Addr) gin.HandlerFunc {
 	}
 }
 
+func (s *Server) activityMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		s.lastActivity.Store(time.Now().UnixNano())
+		c.Next()
+	}
+}
+
 func (s *Server) GenerateRoutes(rc *ollama.Registry) (http.Handler, error) {
 	corsConfig := cors.DefaultConfig()
 	corsConfig.AllowWildcard = true
@@ -1668,6 +1676,7 @@ func (s *Server) GenerateRoutes(rc *ollama.Registry) (http.Handler, error) {
 	r.Use(
 		cors.New(corsConfig),
 		allowedHostsMiddleware(s.addr),
+		s.activityMiddleware(),
 	)
 
 	// General
@@ -1772,6 +1781,7 @@ func Serve(ln net.Listener) error {
 	}
 
 	s := &Server{addr: ln.Addr()}
+	s.lastActivity.Store(time.Now().UnixNano())
 	if err := s.initRequestLogging(); err != nil {
 		return err
 	}
@@ -1822,6 +1832,34 @@ func Serve(ln net.Listener) error {
 	}()
 
 	s.sched.Run(schedCtx)
+
+	// auto-sleep: unload all models after a period of server inactivity
+	if autoSleepDuration := envconfig.AutoSleep(); autoSleepDuration > 0 {
+		go func() {
+			checkInterval := autoSleepDuration / 6
+			if checkInterval > time.Minute {
+				checkInterval = time.Minute
+			}
+			ticker := time.NewTicker(checkInterval)
+			defer ticker.Stop()
+			asleep := false
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+					idle := time.Since(time.Unix(0, s.lastActivity.Load()))
+					if !asleep && idle >= autoSleepDuration {
+						slog.Info("auto-sleep: unloading all models due to inactivity", "idle", idle.Round(time.Second))
+						s.sched.expireAllRunners()
+						asleep = true
+					} else if asleep && idle < autoSleepDuration {
+						asleep = false
+					}
+				}
+			}
+		}()
+	}
 
 	// register the experimental webp decoder
 	// so webp images can be used in multimodal inputs

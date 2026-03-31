@@ -758,6 +758,31 @@ func (t *testTensor) Add(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
 	return out
 }
 
+// Mul implements element-wise multiplication with broadcasting.
+// The second tensor is broadcast across any dimensions where its size is 1.
+func (t *testTensor) Mul(ctx ml.Context, t2 ml.Tensor) ml.Tensor {
+	out := ctx.Empty(t.DType(), t.Shape()...).(*testTensor)
+	t2t := t2.(*testTensor)
+
+	// Compute total elements
+	total := len(t.data)
+	// Compute broadcast stride: t2 elements cycle with period len(t2.data)
+	t2len := len(t2t.data)
+	if t2len == 0 {
+		return out
+	}
+
+	// Broadcast over the first dimension (dim 0) of t2, repeating as needed.
+	// This handles the [dim, 1, 1] → [dim, heads, seq] broadcast used by
+	// TurboQuantCache.rotate.
+	dim0 := t.shape[0]
+	for i := range total {
+		out.data[i] = t.data[i] * t2t.data[i%dim0%t2len]
+	}
+
+	return out
+}
+
 func (t *testTensor) Reshape(ctx ml.Context, shape ...int) ml.Tensor {
 	return &testTensor{
 		dtype:       t.dtype,

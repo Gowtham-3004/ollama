@@ -46,6 +46,12 @@ func NewInputCache(model model.Model, kvCacheType string, kvSize int32, numSlots
 
 	cache := model.Config().Cache
 	if cache != nil {
+		// TurboQuant wraps the model's cache with a random-rotation layer
+		// that distributes quantization error uniformly across head dimensions,
+		// improving attention quality at 4-bit storage (ICLR 2026, arxiv:2504.19874).
+		if kvCacheType == "turboquant" {
+			cache = kvcache.NewTurboQuantCache(cache, 0)
+		}
 		cache.Init(model.Backend(), kvCacheTypeFromStr(kvCacheType), numSlots, int(numCtx), batchSize)
 	}
 
@@ -63,6 +69,9 @@ func kvCacheTypeFromStr(s string) ml.DType {
 	case "q8_0":
 		return ml.DTypeQ80
 	case "q4_0":
+		return ml.DTypeQ40
+	case "turboquant":
+		// TurboQuant applies random rotation before 4-bit storage.
 		return ml.DTypeQ40
 	default:
 		return ml.DTypeF16
